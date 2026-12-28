@@ -15,6 +15,7 @@ import {
     humanReadableDiff,
     type PlayOrderChangeType,
     type PlayOrderConsistencyResults,
+    countPrependedPlays,
     playsAreAddedOnly,
     playsAreBumpedOnly,
     playsAreSortConsistent
@@ -44,6 +45,8 @@ export default class AppleMusicSource extends AbstractSource {
     declare config: AppleMusicSourceConfig
 
     recentlyPlayed: PlayObject[] = [];
+    /** Last list before Apple returned one that did not line up. Apple often switches back to it. */
+    historyBeforeReset: PlayObject[] | undefined;
     musicKit!: MusicKit;
     private storefront?: string | null;
 
@@ -247,6 +250,11 @@ export default class AppleMusicSource extends AbstractSource {
             return {plays: [], consistent: true};
         }
 
+        const prepended = this.findPrependedPlays(plays);
+        if(prepended !== undefined) {
+            return prepended;
+        }
+
         const recovered = this.tryRecoverUnchangedTopHistory(plays);
         if(recovered !== undefined) {
             return recovered;
@@ -279,7 +287,33 @@ export default class AppleMusicSource extends AbstractSource {
         }
     }
 
-    
+    private findPrependedPlays = (plays: PlayObject[]): HistoryConsistencyResult | undefined => {
+        const count = countPrependedPlays(this.recentlyPlayed, plays);
+        const nothingRemoved = count !== undefined && playsAreSortConsistent(this.recentlyPlayed.slice(0, plays.length - count), plays.slice(count));
+        if(nothingRemoved && this.recentChangedHistoryResponses.some(x => playsAreSortConsistent(x.plays, plays))) {
+            return undefined; // Apple switched back from an outdated list
+        }
+
+        const countBeforeReset = this.historyBeforeReset === undefined ? undefined : countPrependedPlays(this.historyBeforeReset, plays);
+        const newCount = countBeforeReset ?? count;
+        if(newCount === undefined) {
+            return undefined;
+        }
+
+        const sameTop = this.recentlyPlayed.length > 0 && playsAreSortConsistent([this.recentlyPlayed[0]], [plays[0]]);
+        if(sameTop && countBeforeReset === undefined && this.config.options?.recoverUnchangedTopHistory === false) {
+            return undefined;
+        }
+
+        const newPlays = plays.slice(0, newCount);
+        return {
+            plays: [...newPlays].reverse(),
+            consistent: true,
+            diffType: sameTop ? 'top-rebound' : (nothingRemoved ? 'added' : 'bump'),
+            diffResults: [true, newPlays, 'prepend']
+        };
+    }
+
     private tryRecoverUnchangedTopHistory = (plays: PlayObject[]): HistoryConsistencyResult | undefined => {
         if(this.config.options?.recoverUnchangedTopHistory === false) {
             return undefined;
@@ -411,9 +445,14 @@ export default class AppleMusicSource extends AbstractSource {
             results.plays = this.applyCalculatedTimestamps(results.plays);
         }
 
+        if(!results.consistent) {
+            this.historyBeforeReset ??= this.recentlyPlayed;
+        } else if(results.plays.length > 0 || (this.historyBeforeReset !== undefined && playsAreSortConsistent(this.historyBeforeReset, plays))) {
+            this.historyBeforeReset = undefined;
+        }
         this.recentlyPlayed = plays;
 
-        if(results.plays.length > 0) {
+        if(results.plays.length > 0 || !results.consistent) {
             this.recentChangedHistoryResponses = [{plays, ts: dayjs()}, ...this.recentChangedHistoryResponses.slice(0, this.MAX_HISTORY_KEPT)]
         }
 

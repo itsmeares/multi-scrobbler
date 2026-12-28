@@ -6,6 +6,7 @@ import clone from "clone";
 import AppleMusicSource from "../../sources/AppleMusicSource.ts";
 import EventEmitter from "events";
 import { generatePlay, generatePlays } from '../../../core/tests/utils/PlayTestUtils.ts';
+import type { PlayObject } from '../../../core/PlaySchema.ts';
 import type { AppleMusicSourceConfig } from '../../common/infrastructure/config/source/applemusic.ts';
 import { sleep } from '../../utils.ts';
 import dayjs from 'dayjs';
@@ -197,6 +198,52 @@ describe('Apple Music - History Consistency & Deduplication', function () {
         
         // Should detect that we have seen this exact history state recently and NOT add the tracks again
         expect(recentHistoryResult.reason).includes('Apple Music History has exact order as another recent response');
+    });
+});
+
+describe('Apple Music - Replays and switched lists', function () {
+
+    // each letter is a track
+    const tracks = new Map<string, PlayObject>();
+    const list = (letters: string) => [...letters].map(x => {
+        if(!tracks.has(x)) {
+            tracks.set(x, generatePlay({track: {name: x}, duration: 200}));
+        }
+        return clone(tracks.get(x)!);
+    });
+
+    /** Returns tracks discovered, oldest first, for each list after the first */
+    const discover = async (options: object, first: string, ...next: string[]) => {
+        const source = await createAppleMusicSource({config: {data: {token: 'mock-token', mediaUserToken: 'mock-media'}, options}});
+        source.parseRecentAgainstResponse(list(first));
+        source.polling = true;
+        return next.map(x => source.parseRecentAgainstResponse(list(x)).plays.map(y => y.data.track!.name).join(''));
+    }
+
+    const history = 'ABCDEFGHIJKLMNOPQRST';
+
+    const cases: [string, string[], string[]][] = [
+        ['adds a replay when its older entry stays', ['D' + history.slice(0, 19)], ['D']],
+        ['adds a new track and a replay when the older entry stays', ['1D' + history.slice(0, 18)], ['D1']],
+        ['adds several replays when their older entries are removed', ['BCA' + history.slice(3)], ['CB']],
+        ['adds a new track and a replay when the older entry is removed', ['D1ABC' + history.slice(4, 19)], ['1D']],
+        ['adds a replay of the top track once when its older entry stays', ['A1' + history.slice(0, 18)], ['1A']],
+        ['adds each play when two tracks alternate', ['BA' + history.slice(2), history, 'BA' + history.slice(2)], ['B', 'A', 'B']],
+        ['adds nothing when an older list is returned and switched back', ['CDEFGHIJKLMNOPQRSTUV', history], ['', '']],
+        ['adds only the new play when switched back from an older list', ['CDEFGHIJKLMNOPQRSTUV', '1' + history.slice(0, 19)], ['', '1']],
+        ['adds nothing when switching between unrelated lists', ['abcdefghijklmnopqrst', 'cdefghijklmnopqrstuv', 'abcdefghijklmnopqrst'], ['', '', '']],
+        ['adds a play on top of a list that replaced the history', ['abcdefghijklmnopqrst', '1abcdefghijklmnopqrs'], ['', '1']],
+        ['adds nothing when tracks change below an unchanged top', [history.slice(0, 17) + 'xyz'], ['']],
+    ];
+
+    for(const [name, lists, expected] of cases) {
+        it(name, async function () {
+            expect(await discover({}, history, ...lists)).to.eql(expected);
+        });
+    }
+
+    it('does not add a replay of the top track when recoverUnchangedTopHistory is false', async function () {
+        expect(await discover({recoverUnchangedTopHistory: false}, history, 'A1' + history.slice(0, 18))).to.eql(['']);
     });
 });
 

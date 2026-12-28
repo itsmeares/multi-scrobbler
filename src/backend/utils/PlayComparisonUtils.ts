@@ -267,6 +267,35 @@ export const playsAreBumpedOnly = (aPlays: PlayObject[], bPlays: PlayObject[], t
    return [true, addTypeShouldBe === 'prepend' ? [bPlays[0]] : [bPlays[bPlays.length - 1]], addTypeShouldBe];
 }
 
+/**
+ * Count the plays on top of `next` that were not in `prev`, or undefined if the lists do not line up.
+ *
+ * A replayed track may be listed again at the top with or without its older entry being removed.
+ */
+export const countPrependedPlays = (prev: PlayObject[], next: PlayObject[]): number | undefined => {
+    const minOverlap = Math.ceil(next.length / 2);
+    const same = (a: PlayObject, b: PlayObject) => playsAreSortConsistent([a], [b]);
+    for(let count = 0; next.length - count >= minOverlap; count++) {
+        const added = next.slice(0, count);
+        let cursor = count;
+        for(const play of prev) {
+            if(cursor === next.length) {
+                break;
+            }
+            if(same(play, next[cursor])) {
+                cursor++;
+            } else if(!added.some(x => same(x, play))) {
+                cursor = -1;
+                break;
+            }
+        }
+        if(cursor - count >= minOverlap) {
+            return count;
+        }
+    }
+    return undefined;
+}
+
 export const humanReadableDiff = (aPlay: PlayObject[], bPlay: PlayObject[], result: ListDiff): string => {
     const changes: [string, string?][] = [];
     for(const [index, play] of bPlay.entries()) {
